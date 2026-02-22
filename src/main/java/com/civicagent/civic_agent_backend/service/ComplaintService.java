@@ -4,9 +4,12 @@ import com.civicagent.civic_agent_backend.dto.ComplaintRequest;
 import com.civicagent.civic_agent_backend.model.*;
 import com.civicagent.civic_agent_backend.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
-
+import org.springframework.web.client.RestTemplate;
+import java.util.*;
+import com.civicagent.civic_agent_backend.dto.AiResponse;
 import java.time.LocalDateTime;
 
 @Service
@@ -16,6 +19,8 @@ public class ComplaintService {
     private final ComplaintRepository complaintRepository;
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
+    private final RestTemplate restTemplate;
+
     public Complaint submitComplaint(ComplaintRequest request) {
 
         String email = SecurityContextHolder
@@ -30,13 +35,39 @@ public class ComplaintService {
                 .title(request.getTitle())
                 .description(request.getDescription())
                 .status(ComplaintStatus.OPEN)
-                .priority("LOW")
-                .category("UNCLASSIFIED")
                 .user(user)
                 .createdAt(LocalDateTime.now())
                 .build();
-        Department assignedDepartment = autoAssignDepartment(request.getDescription());
-        complaint.setDepartment(assignedDepartment);
+
+        try {
+
+            String flaskUrl = "http://localhost:5001/classify";
+
+            Map<String, String> requestBody = new HashMap<>();
+            requestBody.put("description", request.getDescription());
+
+            ResponseEntity<AiResponse> response =
+                    restTemplate.postForEntity(flaskUrl, requestBody, AiResponse.class);
+
+            AiResponse ai = response.getBody();
+
+            complaint.setCategory(ai.getCategory());
+            complaint.setPriority(ai.getPriority());
+
+            Department department = mapCategoryToDepartment(ai.getCategory());
+            complaint.setDepartment(department);
+
+        } catch (Exception e) {
+
+            complaint.setCategory("UNCLASSIFIED");
+            complaint.setPriority("LOW");
+
+            Department fallbackDept =
+                    autoAssignDepartment(request.getDescription());
+
+            complaint.setDepartment(fallbackDept);
+        }
+
         return complaintRepository.save(complaint);
     }
 
@@ -65,5 +96,19 @@ public class ComplaintService {
         }
 
         return departmentRepository.findAll().get(0); // fallback
+    }
+    private Department mapCategoryToDepartment(String category) {
+
+        return switch (category) {
+            case "WATER" ->
+                    departmentRepository.findByName("Water Department").orElseThrow();
+            case "WASTE" ->
+                    departmentRepository.findByName("Sanitation Department").orElseThrow();
+            case "ROAD" ->
+                    departmentRepository.findByName("Roads Department").orElseThrow();
+            case "ELECTRICITY" ->
+                    departmentRepository.findByName("Electricity Department").orElseThrow();
+            default -> throw new RuntimeException("Unknown category: " + category);
+        };
     }
 }
